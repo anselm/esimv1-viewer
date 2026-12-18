@@ -7,7 +7,7 @@
   //   <esim-regions>                    the world's countries filled by their score at the moment
   //   <esim-timeline play>              the bar that moves the moment (play: start playing)
   //   <esim-map field="deaths">         one map frame at the moment
-  //   <esim-chart series="power.share"> one series over the run
+  //   <esim-chart series="power.share"> one series over the run; against="obs.x" draws a second series of the run beside it as the record
   //   <esim-counter series="deaths.total" label="dead, all causes" [at="end"]>
   //   <esim-story [count="6"]>          what has happened so far, newest first, with sources
   //   <esim-module name="tanks">        one module's own panel as the default page draws it
@@ -59,7 +59,7 @@
 {:else if tag === 'esim-map'}
   {#if run.fields?.[attrs.field]}<FieldMap name={attrs.field} field={run.fields[attrs.field]} base={ctx.base} cursor={ctx.cursor} {context} />{:else if !('optional' in attrs)}<p class="text-sm text-leak">no map frame named {attrs.field} in this run</p>{/if}
 {:else if tag === 'esim-chart'}
-  {#if run.series?.[attrs.series]}<Chart name={attrs.title ?? attrs.series} unit={run.series[attrs.series].unit} points={run.series[attrs.series].points} t0={run.start} t1={run.end} cursor={ctx.cursor} event={ctx.event} />{:else if !('optional' in attrs)}<p class="text-sm text-leak">no series named {attrs.series} in this run</p>{/if}
+  {#if run.series?.[attrs.series]}<Chart name={attrs.title ?? attrs.series} unit={run.series[attrs.series].unit} points={run.series[attrs.series].points} obs={attrs.against ? run.series?.[attrs.against]?.points ?? null : null} obsName={attrs['against-label'] ?? attrs.against ?? null} t0={run.start} t1={run.end} cursor={ctx.cursor} event={ctx.event} />{:else if !('optional' in attrs)}<p class="text-sm text-leak">no series named {attrs.series} in this run</p>{/if}
 {:else if tag === 'esim-counter'}
   {#if !('optional' in attrs) || run.series?.[attrs.series]}<span class="inline-block align-top">
     <span class="mono block text-2xl">{show(attrs.series)}{#if attrs.unit}<span class="ml-1 text-sm muted">{attrs.unit}</span>{/if}</span>
