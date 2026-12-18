@@ -4,6 +4,7 @@
   // attributes say which part of the run; the run and the moment come from the shared context.
   //
   //   <esim-scene>                      the place in three dimensions, by layer
+  //   <esim-bioregions>                 the globe of bioregions coloured by this run at the moment (needs the site's places-<run>.json)
   //   <esim-regions>                    the world's countries filled by their score at the moment
   //   <esim-timeline play>              the bar that moves the moment (play: start playing)
   //   <esim-map field="deaths">         one map frame at the moment
@@ -18,6 +19,7 @@
   // `optional` on a map, chart or counter draws nothing when the run lacks it (a page serves every variant).
   import Layers3D from './Layers3D.svelte'
   import RegionMap from './RegionMap.svelte'
+  import Bioregions from './Bioregions.svelte'
   import Timeline from './Timeline.svelte'
   import FieldMap from './FieldMap.svelte'
   import Chart from './Chart.svelte'
@@ -52,6 +54,8 @@
   <p class="muted text-sm">loading…</p>
 {:else if tag === 'esim-scene'}
   {#if run.fields?.terrain_elev_m}<Layers3D {run} base={ctx.base} cursor={ctx.cursor} event={ctx.event} />{:else}<p class="muted text-sm">this run has no elevation frame, so there is no scene to draw</p>{/if}
+{:else if tag === 'esim-bioregions'}
+  <Bioregions embed run={ctx.id} cursor={ctx.cursor} />
 {:else if tag === 'esim-regions'}
   <RegionMap {run} base={ctx.base} cursor={ctx.cursor} source={attrs.source ?? 'region.scored'} />
 {:else if tag === 'esim-timeline'}

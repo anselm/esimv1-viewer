@@ -8,6 +8,7 @@ export function num(v) {
   if (v === null || v === undefined) return '—'
   if (typeof v !== 'number') return String(v)
   if (Number.isInteger(v)) return v.toLocaleString('en-US')
+  if (Math.abs(v) < 1e-6) return v === 0 ? '0' : v.toExponential(2)   // toLocaleString writes a vanishing number out in full, hundreds of zeros
   if (Math.abs(v) >= 1000) return v.toLocaleString('en-US', { maximumFractionDigits: 2 })
   return v.toLocaleString('en-US', { maximumSignificantDigits: 6 })
 }

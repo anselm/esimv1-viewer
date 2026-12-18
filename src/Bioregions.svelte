@@ -1,0 +1,333 @@
+<script>
+  // The land in bioregions on a globe, with the regional model's runs played over them. Measured: the bioregions
+  // (One Earth's framework laid on RESOLVE's ecoregions), the people in each today (WorldPop), the states that share
+  // each, the state of nature (RESOLVE's classes), today's life expectancy (states' figures, carried by where people
+  // live). Computed by the engine: people, years of life, food and cropland per bioregion from 1900 to 2300, in the
+  // runs of projects/anselm/world-in-bioregions, read every fifth year and joined by straight lines between.
+  import * as THREE from 'three'
+  import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+  import { places } from './config.js'
+
+  // embed: inside a run's page, where the page's own bar moves the year (`cursor`, Unix seconds) and `run` names the run
+  let { embed = false, run: fixedRun = null, cursor = null } = $props()
+
+  const q = new URLSearchParams(location.search)
+  const FIRST = 1900, LAST = 2295, TODAY = 2020
+  let data = $state(null), index = $state(null), run = $state(null), error = $state(null)
+  let runId = $state(fixedRun ?? q.get('run') ?? 'base')
+  let year = $state(Math.max(FIRST, Math.min(LAST, Number(q.get('y')) || TODAY)))
+  let mode = $state(['life', 'food', 'land', 'nature', 'states'].includes(q.get('show')) ? q.get('show') : 'life')
+  let chosen = $state(Number(q.get('r')) || null)
+  let playing = $state(false)
+  let canvas = $state(null), box = $state(null), width = $state(600), ready = $state(0)
+  let three = null
+  const height = $derived(Math.max(320, Math.min(width, 620)))
+
+  $effect(() => { if (embed && cursor != null) year = Math.max(FIRST, Math.min(LAST, new Date(cursor * 1000).getUTCFullYear())) })
+  $effect(() => { if (embed && fixedRun) runId = fixedRun })
+  $effect(() => {
+    Promise.all([`${places.world}/bioregions.json`, `${places.world}/places.json`].map((u) => fetch(u).then((r) => r.json())))
+      .then(([b, l]) => { data = b; index = l }).catch((e) => { error = e.message })
+  })
+  $effect(() => {
+    const id = runId
+    fetch(`${places.world}/places-${id}.json`).then((r) => r.json()).then((r) => { if (id === runId) run = r }).catch((e) => { error = e.message })
+  })
+  $effect(() => {
+    if (embed) return
+    const p = new URLSearchParams()
+    if (runId !== 'base') p.set('run', runId)
+    if (year !== TODAY) p.set('y', year)
+    if (mode !== 'life') p.set('show', mode)
+    if (chosen) p.set('r', chosen)
+    const s = p.toString(); history.replaceState(null, '', location.pathname + (s ? '?' + s : ''))
+  })
+  $effect(() => {
+    if (!playing) return
+    const id = setInterval(() => { if (year >= LAST) playing = false; else year += 1 }, 110)
+    return () => clearInterval(id)
+  })
+
+  const byId = $derived(data ? Object.fromEntries(data.regions.map((r) => [r.id, r])) : {})
+  const region = $derived(chosen ? byId[chosen] ?? null : null)
+  const col = $derived(run ? Object.fromEntries(run.ids.map((id, k) => [id, k])) : {})
+  const timed = $derived(mode === 'life' || mode === 'food' || mode === 'land')
+  // a bioregion's value in a year: the run's five-year steps joined by straight lines
+  function at(what, r, y = year) {
+    if (!run || !r || col[r.id] == null) return null
+    const x = Math.max(0, Math.min(run.years.length - 1, (y - run.years[0]) / 5)), k = Math.min(run.years.length - 2, Math.floor(x)), f = x - k
+    const a = run[what][k][col[r.id]], b = run[what][k + 1][col[r.id]]
+    return a == null || b == null ? null : a + (b - a) * f
+  }
+  const lifeAt = (r, y = year) => { const n = at('people', r, y); return n != null && n >= 1000 ? at('life', r, y) : null }
+  const wi = $derived(Math.max(0, Math.min(399, year - FIRST)))
+
+  const VIRIDIS = [[68, 1, 84], [59, 82, 139], [33, 145, 140], [94, 201, 98], [253, 231, 37]]
+  const NATURE = { 1: [26, 127, 90], 2: [127, 191, 123], 3: [230, 196, 92], 4: [192, 96, 58] }
+  const NATURE_WORDS = { 1: 'half or more is protected', 2: 'could reach half protected', 3: 'could recover', 4: 'imperiled' }
+  const ramp = (stops, t) => { const x = Math.max(0, Math.min(0.9999, t)) * (stops.length - 1), k = Math.floor(x), f = x - k; return stops[k].map((v, j) => Math.round(v + (stops[k + 1][j] - v) * f)) }
+  const LIFE_LO = 30, LIFE_HI = 85
+  const css = (c) => `rgb(${c[0]},${c[1]},${c[2]})`
+  function colourOf(r) {
+    if (mode === 'nature') return NATURE[Math.max(1, Math.min(4, Math.round(r.nature)))]
+    if (mode === 'food') { const n = at('people', r), v = at('food', r); return n == null || n < 1000 ? null : ramp([[122, 28, 28], [214, 120, 60], [236, 226, 190], [120, 180, 150], [20, 110, 100]], v / 230 / 4) }
+    if (mode === 'land') { const v = at('crop', r); return v == null ? null : ramp([[240, 240, 232], [222, 196, 110], [176, 110, 40], [96, 50, 20]], v / 0.6) }
+    if (mode === 'states') { const top = r.countries[0]; return r.people > 0 && top ? ramp([[236, 240, 240], [14, 154, 166], [10, 60, 80]], (1 - top.people / r.people) / 0.75) : null }
+    const v = lifeAt(r); return v == null ? null : ramp(VIRIDIS, (v - LIFE_LO) / (LIFE_HI - LIFE_LO))
+  }
+
+  function xyz(lat, lon, r = 1) {
+    const phi = ((90 - lat) * Math.PI) / 180, theta = ((lon + 180) * Math.PI) / 180
+    return new THREE.Vector3(-r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi), r * Math.sin(phi) * Math.sin(theta))
+  }
+
+  $effect(() => {
+    if (!box) return
+    const ro = new ResizeObserver(() => { width = box.clientWidth })
+    ro.observe(box); width = box.clientWidth
+    return () => ro.disconnect()
+  })
+
+  $effect(() => {
+    if (!canvas || !data) return
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true })
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(36, 1, 0.05, 50)
+    const start = byId[chosen]?.at ?? [20, 60]
+    camera.position.copy(xyz(start[0] * 0.7, start[1], 3.4))
+    const [W, H] = data.grid
+    const lut = new THREE.DataTexture(new Uint8Array(1024 * 4), 1024, 1, THREE.RGBAFormat); lut.magFilter = lut.minFilter = THREE.NearestFilter
+    const uniforms = { ids: { value: null }, lut: { value: lut }, texel: { value: new THREE.Vector2(1 / W, 1 / H) }, sel: { value: 0 }, has: { value: 0 },
+      sea: { value: new THREE.Color(dark ? 0x12161b : 0xdfe8f0) }, ink: { value: new THREE.Color(dark ? 0xffffff : 0x111111) }, edge: { value: new THREE.Color(dark ? 0xf2fffc : 0x08302d) } }
+    const material = new THREE.ShaderMaterial({ uniforms,
+      vertexShader: 'varying vec2 vUv; varying float vFace; void main(){ vUv = uv; vec4 p = modelViewMatrix * vec4(position, 1.0); vFace = max(dot(normalize(normalMatrix * normal), normalize(-p.xyz)), 0.0); gl_Position = projectionMatrix * p; }',
+      fragmentShader: `uniform sampler2D ids, lut; uniform vec2 texel; uniform float sel, has; uniform vec3 sea, ink, edge; varying vec2 vUv; varying float vFace;
+        float idAt(vec2 uv){ vec4 c = texture2D(ids, uv); return floor(c.r * 255.0 + 0.5) + floor(c.g * 255.0 + 0.5) * 256.0; }
+        void main(){
+          if (has < 0.5) { gl_FragColor = vec4(sea, 1.0); return; }
+          float id = idAt(vUv), a = idAt(vUv + vec2(texel.x, 0.0)), b = idAt(vUv + vec2(0.0, texel.y)), c = idAt(vUv - vec2(texel.x, 0.0)), d = idAt(vUv - vec2(0.0, texel.y));
+          vec3 col = id < 0.5 ? sea : texture2D(lut, vec2((id + 0.5) / 1024.0, 0.5)).rgb;
+          if (id > 0.5 && ((a != id && a > 0.5) || (b != id && b > 0.5) || (c != id && c > 0.5) || (d != id && d > 0.5))) col = mix(col, edge, 0.8);
+          if (sel > 0.5) {
+            bool me = abs(id - sel) < 0.5;
+            bool rim = (abs(a - sel) < 0.5) != me || (abs(b - sel) < 0.5) != me || (abs(c - sel) < 0.5) != me || (abs(d - sel) < 0.5) != me;
+            if (rim) col = ink; else if (!me && id > 0.5) col = mix(col, sea, 0.35);
+          }
+          gl_FragColor = vec4(col * (0.80 + 0.20 * vFace), 1.0);
+        }` })
+    scene.add(new THREE.Mesh(new THREE.SphereGeometry(1, 128, 96), material))
+
+    // the bioregion of every tenth of a degree: the picture's red and green are the id
+    const img = new Image(); let pixels = null
+    img.onload = () => {
+      if (!three) return
+      const tex = new THREE.Texture(img); tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.generateMipmaps = false; tex.colorSpace = THREE.NoColorSpace; tex.needsUpdate = true
+      uniforms.ids.value = tex; uniforms.has.value = 1
+      const cv = document.createElement('canvas'); cv.width = W; cv.height = H
+      const ctx = cv.getContext('2d', { willReadFrequently: true }); ctx.drawImage(img, 0, 0); pixels = ctx
+      ready = Date.now()
+    }
+    img.src = `${places.world}/bioregions.png`
+
+    // the states, as thin lines over the bioregions
+    fetch(places.countryOutlines).then((r) => (r.ok ? r.json() : null)).then((rings) => {
+      if (!rings || !three) return
+      const seg = []
+      for (const list of Object.values(rings)) for (const ring of list) for (let k = 0; k + 1 < ring.length; k++) {
+        const a = xyz(ring[k][1], ring[k][0], 1.0015), b = xyz(ring[k + 1][1], ring[k + 1][0], 1.0015); seg.push(a.x, a.y, a.z, b.x, b.y, b.z)
+      }
+      scene.add(new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(seg, 3)), new THREE.LineBasicMaterial({ color: dark ? 0xffffff : 0x000000, transparent: true, opacity: 0.28 })))
+    }).catch(() => {})
+
+    const controls = new OrbitControls(camera, canvas)
+    controls.enableDamping = true; controls.enablePan = false; controls.minDistance = 1.25; controls.maxDistance = 6; controls.rotateSpeed = 0.6
+    controls.autoRotate = !chosen; controls.autoRotateSpeed = 0.3
+    const raycaster = new THREE.Raycaster(); let down = null
+    const onDown = (ev) => { controls.autoRotate = false; down = [ev.clientX, ev.clientY] }
+    const onUp = (ev) => {
+      if (!down || !pixels || Math.hypot(ev.clientX - down[0], ev.clientY - down[1]) > 5) return
+      const r = canvas.getBoundingClientRect()
+      raycaster.setFromCamera(new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1), camera)
+      const hit = raycaster.intersectObject(scene.children[0])[0]
+      if (!hit) { chosen = null; return }
+      const px = pixels.getImageData(Math.min(W - 1, Math.floor(hit.uv.x * W)), Math.min(H - 1, Math.floor((1 - hit.uv.y) * H)), 1, 1).data
+      chosen = px[0] + px[1] * 256 || null
+    }
+    canvas.addEventListener('pointerdown', onDown); canvas.addEventListener('pointerup', onUp)
+    three = { renderer, camera, controls, lut, uniforms, want: null }
+    let raf
+    const tick = () => {
+      raf = requestAnimationFrame(tick)
+      if (three.want) { const to = three.want.clone().multiplyScalar(camera.position.length()); camera.position.lerp(to, 0.08).setLength(to.length()); if (camera.position.distanceTo(to) < 0.01) three.want = null }
+      controls.update(); renderer.render(scene, camera)
+    }
+    tick()
+    return () => { cancelAnimationFrame(raf); canvas.removeEventListener('pointerdown', onDown); canvas.removeEventListener('pointerup', onUp); controls.dispose(); renderer.dispose(); three = null }
+  })
+
+  $effect(() => {
+    void ready
+    if (!three) return
+    three.renderer.setSize(width, height, false); three.camera.aspect = width / height; three.camera.updateProjectionMatrix()
+  })
+  $effect(() => {                         // the colours of the year, one per bioregion
+    void ready; void year; void mode; void run
+    if (!three || !data) return
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches, none = dark ? [58, 62, 68] : [200, 204, 208], px = three.lut.image.data
+    for (const r of data.regions) { const c = colourOf(r) ?? none; px.set([c[0], c[1], c[2], 255], r.id * 4) }
+    three.lut.needsUpdate = true
+  })
+  $effect(() => {
+    void ready
+    if (!three) return
+    three.uniforms.sel.value = chosen ?? 0
+    if (region) { three.want = xyz(region.at[0], region.at[1]).normalize(); three.controls.autoRotate = false }
+  })
+
+  const big = (n) => (n >= 1e9 ? (n / 1e9).toFixed(2) + ' billion' : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + ' million' : n >= 1e3 ? Math.round(n / 1e3) + ' thousand' : String(Math.round(n)))
+  const said = $derived(run ? run.said.filter((s) => s[0] <= year).slice(-3).reverse() : [])
+  const ranked = $derived.by(() => {
+    if (!data || !run) return []
+    return data.regions.filter((r) => at('people', r, TODAY) > 2e7).map((r) => ({ r, now: lifeAt(r), today: lifeAt(r, TODAY), people: at('people', r) })).filter((x) => x.now != null && x.today != null).sort((a, b) => (a.now - a.today) - (b.now - b.today))
+  })
+  const spark = $derived.by(() => {
+    if (!region || !run || lifeAt(region, TODAY) == null) return null
+    const X = (y) => ((y - FIRST) / (LAST - FIRST)) * 280, top = Math.max(...run.years.map((y) => at('people', region, y) ?? 0), 1)
+    const line = (f) => run.years.map((y, k) => `${k ? 'L' : 'M'}${X(y).toFixed(1)},${f(y).toFixed(1)}`).join('')
+    return { life: line((y) => 70 - (((at('life', region, y) ?? 20) - 20) / 70) * 70), people: line((y) => 70 - ((at('people', region, y) ?? 0) / top) * 66), x: X(year), today: X(TODAY) }
+  })
+  const pc = (v) => (v == null ? 'no figure' : Math.round(v * 100) + '%')
+</script>
+
+{#if !embed}
+<h1 class="text-xl font-medium">The land in bioregions</h1>
+<p class="mt-1 max-w-3xl text-sm muted">The coloured patches are {data?.regions.length ?? ''} bioregions: stretches of land that share a climate and a kind of living cover. The strong lines are their edges and the faint lines are states. People live and farm in the first; industry, health services and the trade in food belong to the second. Move the year from 1900 to 2300 to watch one run of a model of both, and tap a patch for its numbers. Everything after 2020 is the model running on from its assumptions, not a forecast.</p>
+{/if}
+
+{#if error}<p class="mt-6 text-sm text-leak">{error}</p>{/if}
+
+<div class="mt-4 grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+  <div>
+    <div bind:this={box} class="relative select-none overflow-hidden">
+      <canvas bind:this={canvas} style="width:100%;height:{height}px;touch-action:none" aria-label="A globe of the land in bioregions, with the outlines of states"></canvas>
+    </div>
+
+    <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+      <span class="label mr-1">colour by</span>
+      {#each [['life', 'years of life'], ['food', 'food'], ['land', 'land under crops'], ['nature', 'state of nature today'], ['states', 'states that share it']] as [id, words]}
+        <button class="rounded-[3px] border px-2 py-0.5 {mode === id ? 'border-brand text-brand' : 'border-neutral-300 hover:border-brand dark:border-neutral-700'}" onclick={() => (mode = id)}>{words}</button>
+      {/each}
+    </div>
+    <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      {#if mode === 'life'}
+        <span class="flex items-center gap-1"><span class="muted">a life of</span><span class="mono">{LIFE_LO}</span><span class="block h-2 w-40 rounded-[2px]" style="background:linear-gradient(to right,{VIRIDIS.map(css).join(',')})"></span><span class="mono">{LIFE_HI} years</span></span>
+      {:else if mode === 'food'}
+        <span class="flex items-center gap-1"><span class="muted">none</span><span class="block h-2 w-40 rounded-[2px]" style="background:linear-gradient(to right,rgb(122,28,28),rgb(214,120,60) 25%,rgb(236,226,190) 50%,rgb(120,180,150) 75%,rgb(20,110,100))"></span><span class="muted">four times what a person needs; the need is a quarter of the way along</span></span>
+      {:else if mode === 'land'}
+        <span class="flex items-center gap-1"><span class="muted">no crops</span><span class="block h-2 w-40 rounded-[2px]" style="background:linear-gradient(to right,rgb(240,240,232),rgb(222,196,110),rgb(176,110,40),rgb(96,50,20))"></span><span class="muted">three fifths of the land under crops</span></span>
+      {:else if mode === 'nature'}
+        {#each [1, 2, 3, 4] as k}<span class="flex items-center gap-1"><span class="block h-2 w-3 rounded-[2px]" style="background:{css(NATURE[k])}"></span>{NATURE_WORDS[k]}</span>{/each}
+      {:else}
+        <span class="flex items-center gap-1"><span class="muted">one state holds nearly everyone</span><span class="block h-2 w-32 rounded-[2px]" style="background:linear-gradient(to right,rgb(236,240,240),rgb(14,154,166),rgb(10,60,80))"></span><span class="muted">no state holds more than a quarter</span></span>
+      {/if}
+      {#if timed}<span class="flex items-center gap-1"><span class="block h-2 w-3 rounded-[2px] bg-neutral-300 dark:bg-neutral-600"></span><span class="muted">nobody, or no figure</span></span>{/if}
+    </div>
+
+    {#if timed && !embed}
+      <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+        <button class="rounded-[3px] border border-neutral-300 px-2 py-0.5 hover:border-brand hover:text-brand dark:border-neutral-700" onclick={() => { if (year >= LAST) year = FIRST; playing = !playing }}>{playing ? 'pause' : 'play'}</button>
+        <span class="mono text-lg">{year}</span>
+        <input class="min-w-40 flex-1 accent-[var(--color-brand)]" type="range" min={FIRST} max={LAST} bind:value={year} aria-label="year" />
+      </div>
+      <div class="mt-2 flex flex-wrap gap-1.5 text-xs">
+        {#each index?.runs ?? [] as r}
+          <button class="rounded-[3px] border px-2 py-0.5 text-left {r.id === runId ? 'border-brand text-brand' : 'border-neutral-300 hover:border-brand dark:border-neutral-700'}" onclick={() => (runId = r.id)}>{r.title}</button>
+        {/each}
+      </div>
+    {/if}
+    {#if timed}
+      {#if run && !embed}
+        <p class="mt-2 text-sm">
+          <span class="muted">In {year}, in the run</span> <a class="text-brand hover:underline" href={run.run}>{run.id}</a><span class="muted">, the world has</span>
+          <span class="mono">{big(run.world.people[wi])}</span> <span class="muted">people living</span> <span class="mono">{Math.round(run.world.life[wi])}</span> <span class="muted">years,</span>
+          <span class="mono">{big(run.world.short[wi])}</span> <span class="muted">of them where there is less food than a person needs, and</span>
+          <span class="mono">{Math.round(run.world.resources[wi] * 100)}%</span> <span class="muted">of its resources left.</span>
+        </p>
+        {#each said as s, k}<p class="mt-1 text-sm {k ? 'muted' : ''}">{s[1]}</p>{/each}
+      {:else if embed}<p class="mt-2 text-xs muted">The year shown is {year}, moved by the bar above. Drag the globe to turn it and tap a bioregion for its numbers.</p>
+      {/if}
+    {/if}
+  </div>
+
+  <div class="min-w-0">
+    {#if region}
+      <div class="label">{region.code ? region.code + ' · ' : ''}{region.subrealm ?? region.realm} · {region.biome}</div>
+      <h2 class="text-lg font-medium">{region.name}</h2>
+      <p class="text-sm muted">{big(region.area_km2)} square kilometres, {region.ecoregions} ecoregion{region.ecoregions === 1 ? '' : 's'}{region.ecoregions > 1 ? `, the largest ${region.largest.slice(0, 2).join(' and ')}` : ''}. Counted here in 2020: {big(region.people)} people.</p>
+
+      {#if run && at('people', region) != null}
+        <div class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2">
+          <div><span class="mono block text-2xl">{big(at('people', region))}</span><span class="block text-xs muted">people here in {year}, in this run</span></div>
+          <div><span class="mono block text-2xl">{lifeAt(region) == null ? '–' : Math.round(lifeAt(region))}</span><span class="block text-xs muted">years of life{region.life != null ? ` (its states report ${Math.round(region.life)} today)` : ''}</span></div>
+          <div><span class="mono block text-2xl">{lifeAt(region) == null ? '–' : pc(at('food', region) / 230)}</span><span class="block text-xs muted">of the food a person needs, after trade</span></div>
+          <div><span class="mono block text-2xl">{pc(at('crop', region))}</span><span class="block text-xs muted">of its land under crops{at('left', region) != null ? `; ${pc(at('left', region))} of its farmable land not yet converted` : ''}</span></div>
+        </div>
+        {#if spark}
+          <svg viewBox="0 0 280 74" class="mt-2 block w-full max-w-sm" role="img" aria-label="People and years of life in this bioregion from 1900 to 2295 in this run">
+            <line x1={spark.today} x2={spark.today} y1="0" y2="70" stroke="currentColor" stroke-opacity="0.25" stroke-dasharray="2 3" />
+            <path d={spark.people} fill="none" stroke="currentColor" stroke-opacity="0.45" stroke-width="1" />
+            <path d={spark.life} fill="none" stroke="var(--color-brand)" stroke-width="1.5" />
+            <line x1={spark.x} x2={spark.x} y1="0" y2="70" stroke="var(--color-brand)" stroke-opacity="0.6" />
+          </svg>
+          <p class="text-xs muted">1900 to 2295: years of life in colour, people in grey (each to its own scale). The dashed line is 2020.</p>
+        {/if}
+      {/if}
+
+      <div class="mt-4 label">The states that share it, by people</div>
+      <div class="mt-1 space-y-1">
+        {#each region.countries.filter((c) => c.people > 0) as c}
+          <div class="grid grid-cols-[minmax(0,9rem)_1fr_auto] items-center gap-2 text-sm">
+            <span class="truncate">{c.name}</span>
+            <span class="block h-1.5 rounded-[2px] bg-neutral-200 dark:bg-neutral-800"><span class="block h-1.5 rounded-[2px] bg-brand" style="width:{Math.max(1, (c.people / region.people) * 100)}%"></span></span>
+            <span class="mono text-xs tabular-nums">{Math.round((c.people / region.people) * 100)}%</span>
+          </div>
+        {/each}
+      </div>
+      <p class="mt-3 text-sm"><span class="label">nature today</span> <span class="ml-1 inline-block h-2 w-3 rounded-[2px] align-middle" style="background:{css(NATURE[Math.max(1, Math.min(4, Math.round(region.nature)))])}"></span> {NATURE_WORDS[Math.max(1, Math.min(4, Math.round(region.nature)))]} <span class="muted">(the ecoregion map's own class, averaged by area: {region.nature.toFixed(1)} on a scale from 1, half protected, to 4, imperiled)</span></p>
+      <p class="mt-2 text-xs muted">In this model the people of one state share its food, its health services and its death rate wherever in the state they live. So this bioregion's years of life are the average over the states above, and its land is worked by all of them.</p>
+      {#if region.url}<p class="mt-1 text-xs"><a class="text-brand hover:underline" href={region.url} rel="noopener">One Earth's page for this bioregion</a></p>{/if}
+      <button class="mt-2 text-xs text-brand hover:underline" onclick={() => (chosen = null)}>← all bioregions</button>
+    {:else if data}
+      {#if timed && ranked.length}
+        <div class="label">Years of life in {year} against 2020, in this run</div>
+        <p class="mt-1 text-xs muted">Among bioregions with more than 20 million people in 2020: the seven that lose most and the three that lose least.</p>
+        <div class="mt-2 space-y-1">
+          {#each [...ranked.slice(0, 7), ...ranked.slice(-3)] as row, k}
+            {#if k === 7}<div class="h-2"></div>{/if}
+            <button class="grid w-full grid-cols-[1fr_auto_auto] items-baseline gap-2 text-left text-sm hover:text-brand" onclick={() => (chosen = row.r.id)}>
+              <span class="truncate">{row.r.name}</span>
+              <span class="mono text-xs muted tabular-nums">{big(row.people)}</span>
+              <span class="mono w-20 text-right tabular-nums">{Math.round(row.today)} → {Math.round(row.now)}</span>
+            </button>
+          {/each}
+        </div>
+      {:else}
+        <div class="label">The most crowded bioregions in 2020</div>
+        <div class="mt-2 space-y-1">
+          {#each [...data.regions].sort((a, b) => b.people - a.people).slice(0, 10) as r}
+            <button class="grid w-full grid-cols-[1fr_auto] items-baseline gap-2 text-left text-sm hover:text-brand" onclick={() => (chosen = r.id)}>
+              <span class="truncate">{r.name}</span><span class="mono text-xs tabular-nums">{big(r.people)} · {r.countries.filter((c) => c.people > 0.05 * r.people).length} state{r.countries.filter((c) => c.people > 0.05 * r.people).length === 1 ? '' : 's'}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+      {#if !embed}
+      <p class="mt-4 text-xs muted">What is measured. The bioregions are One Earth's framework, laid on the RESOLVE ecoregion map. The people of 2020 are WorldPop's count. The state of nature is the ecoregion map's own class. Each state's people, cropland and income in 1900 and its record since are from Our World in Data (HYDE, the Maddison Project, the UN).</p>
+      <p class="mt-2 text-xs muted">What is computed. The years, people, food and cropland over time come from the simulator's run <a class="text-brand hover:underline" href="/anselm/world-in-bioregions">The world in bioregions and states</a>: the forms of the 1972 world model, applied to each state, with farmland kept by bioregion and food traded across borders. Its constants were fitted to the record up to 2020.{#if index?.check_2020}{" "}In 2020 the base run has {big(index.check_2020.people_world_model)} people where {big(index.check_2020.people_world_record)} were counted, and its years of life are {index.check_2020.life_rms} years off for the average person, state by state.{/if}</p>
+      <p class="mt-2 text-xs muted">What it cannot show. Nobody migrates. Only food is traded. There is no climate, no money and no government that can fail. Where the cropland of 1900 lay inside a state is a proxy, not a map. The record fits several assumptions about resources almost equally well, and they part after 2020: try the other runs.</p>
+      <p class="mt-2 text-xs muted">Sources: {data.source}</p>
+      {/if}
+    {/if}
+  </div>
+</div>
