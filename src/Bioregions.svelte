@@ -16,7 +16,7 @@
   let data = $state(null), index = $state(null), run = $state(null), error = $state(null)
   let runId = $state(fixedRun ?? q.get('run') ?? 'base')
   let year = $state(Math.max(FIRST, Math.min(LAST, Number(q.get('y')) || TODAY)))
-  let mode = $state(['life', 'food', 'land', 'nature', 'states'].includes(q.get('show')) ? q.get('show') : 'land')
+  let mode = $state(['health', 'life', 'food', 'land', 'nature', 'states'].includes(q.get('show')) ? q.get('show') : 'health')
   let chosen = $state(Number(q.get('r')) || null)
   let playing = $state(false)
   let cards = $state([]), pins = $state(q.get('pins') !== '0'), card = $state(null)   // the collected cases of what people do to living systems, as pins
@@ -40,7 +40,7 @@
     const p = new URLSearchParams()
     if (runId !== 'base') p.set('run', runId)
     if (year !== TODAY) p.set('y', year)
-    if (mode !== 'land') p.set('show', mode)
+    if (mode !== 'health') p.set('show', mode)
     if (chosen) p.set('r', chosen)
     if (!pins) p.set('pins', '0')
     const s = p.toString(); history.replaceState(null, '', location.pathname + (s ? '?' + s : ''))
@@ -54,9 +54,10 @@
   const byId = $derived(data ? Object.fromEntries(data.regions.map((r) => [r.id, r])) : {})
   const region = $derived(chosen ? byId[chosen] ?? null : null)
   const col = $derived(run ? Object.fromEntries(run.ids.map((id, k) => [id, k])) : {})
-  const timed = $derived(mode === 'life' || mode === 'food' || mode === 'land')
+  const timed = $derived(mode === 'health' || mode === 'life' || mode === 'food' || mode === 'land')
   // a bioregion's value in a year: the run's five-year steps joined by straight lines
   function at(what, r, y = year) {
+    if (what === 'health' && !run?.health) return null
     if (!run || !r || col[r.id] == null) return null
     const x = Math.max(0, Math.min(run.years.length - 1, (y - run.years[0]) / 5)), k = Math.min(run.years.length - 2, Math.floor(x)), f = x - k
     const a = run[what][k][col[r.id]], b = run[what][k + 1][col[r.id]]
@@ -71,7 +72,19 @@
   const ramp = (stops, t) => { const x = Math.max(0, Math.min(0.9999, t)) * (stops.length - 1), k = Math.floor(x), f = x - k; return stops[k].map((v, j) => Math.round(v + (stops[k + 1][j] - v) * f)) }
   const LIFE_LO = 30, LIFE_HI = 85
   const css = (c) => `rgb(${c[0]},${c[1]},${c[2]})`
+  const HEALTH = [[110, 40, 24], [190, 110, 50], [226, 200, 120], [130, 185, 115], [22, 110, 70]]
+  // a case in this run at the year shown: its level is how intact the stock it draws on is in its bioregion
+  function caseAt(c, y = year) {
+    const k = run?.cases?.[c.id]; if (!k) return null
+    const x = Math.max(0, Math.min(run.years.length - 1, (y - run.years[0]) / 5)), i = Math.min(run.years.length - 2, Math.floor(x)), f = x - i
+    const until = k.from + k.years, stopped = k.lever_at != null && y >= k.lever_at && k.lever_at < until
+    return { ...k, level: k.level[i] + (k.level[i + 1] - k.level[i]) * f, state: y < k.from ? 'ahead' : k.loss < 0 ? 'mending' : stopped ? 'stopped' : y < until ? 'running' : 'done' }
+  }
+  const PIN = { ahead: 0xb9c0c8, running: 0xe2622b, done: 0x7a2418, stopped: 0x2f8f6a, mending: 0x2f8f6a, none: 0x8a9098 }
+  const PIN_WORDS = { ahead: 'has not begun', running: 'is under way', done: 'has run its course', stopped: 'was stopped', mending: 'is mending the land' }
+  const STOCK_WORDS = { soil: 'soil', water: 'water', forest: 'forest', sea: 'life of its waters', wildlife: 'wildlife', clean: 'freedom from poison' }
   function colourOf(r) {
+    if (mode === 'health') { const v = at('health', r); return v == null ? null : ramp(HEALTH, (v - 0.3) / 0.7) }
     if (mode === 'nature') return NATURE[Math.max(1, Math.min(4, Math.round(r.nature)))]
     if (mode === 'food') { const n = at('people', r), v = at('food', r); return n == null || n < 1000 ? null : ramp([[122, 28, 28], [214, 120, 60], [236, 226, 190], [120, 180, 150], [20, 110, 100]], v / 230 / 4) }
     if (mode === 'land') { const v = at('crop', r); return v == null ? null : ramp([[96, 50, 20], [176, 110, 40], [222, 196, 110], [120, 180, 110], [22, 110, 70]], 1 - v / 0.6) }
@@ -187,13 +200,13 @@
     three.renderer.setSize(width, height, false); three.camera.aspect = width / height; three.camera.updateProjectionMatrix()
   })
   $effect(() => {                         // the pins: a stalk and a head per case, grey for history and orange for what is still going on
-    void ready; const list = cards, on = pins
+    void ready; const list = cards, on = pins; void run; void year
     if (!three) return
     const g = three.pinGroup; g.clear(); g.visible = on
     const seg = []
     for (const c of list) {
       const a = xyz(c.at[0], c.at[1], 1.0), b = xyz(c.at[0], c.at[1], 1.06); seg.push(a.x, a.y, a.z, b.x, b.y, b.z)
-      const head = new THREE.Mesh(new THREE.SphereGeometry(0.011, 10, 8), new THREE.MeshBasicMaterial({ color: c.id === card?.id ? 0xffffff : c.past ? 0x8a9098 : 0xe2622b })); head.position.copy(b); g.add(head)
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.011, 10, 8), new THREE.MeshBasicMaterial({ color: c.id === card?.id ? 0xffffff : PIN[caseAt(c)?.state ?? 'none'] })); head.position.copy(b); g.add(head)
     }
     g.add(new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(seg, 3)), new THREE.LineBasicMaterial({ color: 0xe2622b, transparent: true, opacity: 0.8 })))
   })
@@ -241,13 +254,16 @@
 
     <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
       <span class="label mr-1">colour by</span>
-      {#each [['land', 'land left unfarmed'], ['life', 'years of life'], ['food', 'food'], ['nature', 'state of nature today'], ['states', 'states that share it']] as [id, words]}
+      {#each [['health', 'health of the land'], ['land', 'land left unfarmed'], ['life', 'years of life'], ['food', 'food'], ['nature', 'state of nature today'], ['states', 'states that share it']] as [id, words]}
         <button class="rounded-[3px] border px-2 py-0.5 {mode === id ? 'border-brand text-brand' : 'border-neutral-300 hover:border-brand dark:border-neutral-700'}" onclick={() => (mode = id)}>{words}</button>
       {/each}
-      {#if cards.length}<label class="ml-2 flex items-center gap-1"><input type="checkbox" bind:checked={pins} class="accent-[var(--color-brand)]" /> pins: {cards.length} things people do to living systems</label>{/if}
+      {#if cards.length}<label class="ml-2 flex items-center gap-1"><input type="checkbox" bind:checked={pins} class="accent-[var(--color-brand)]" /> pins: {cards.length} things people do to living systems</label>
+        {#if pins && run?.cases}<span class="flex flex-wrap items-center gap-x-2 muted">{#each [['ahead', 'not begun'], ['running', 'under way'], ['done', 'run its course'], ['stopped', 'stopped or mending'], ['none', 'not played by the model']] as [k, w]}<span class="flex items-center gap-1"><span class="block h-2 w-2 rounded-full" style="background:#{PIN[k].toString(16).padStart(6, '0')}"></span>{w}</span>{/each}</span>{/if}{/if}
     </div>
     <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-      {#if mode === 'life'}
+      {#if mode === 'health'}
+        <span class="flex items-center gap-1"><span class="muted">spent</span><span class="block h-2 w-40 rounded-[2px]" style="background:linear-gradient(to right,{HEALTH.map(css).join(',')})"></span><span class="muted">intact: its soil, water, forest, waters' life, wildlife, freedom from poison and unfarmed land, as this run has them</span></span>
+      {:else if mode === 'life'}
         <span class="flex items-center gap-1"><span class="muted">a life of</span><span class="mono">{LIFE_LO}</span><span class="block h-2 w-40 rounded-[2px]" style="background:linear-gradient(to right,{VIRIDIS.map(css).join(',')})"></span><span class="mono">{LIFE_HI} years</span></span>
       {:else if mode === 'food'}
         <span class="flex items-center gap-1"><span class="muted">none</span><span class="block h-2 w-40 rounded-[2px]" style="background:linear-gradient(to right,rgb(122,28,28),rgb(214,120,60) 25%,rgb(236,226,190) 50%,rgb(120,180,150) 75%,rgb(20,110,100))"></span><span class="muted">four times what a person needs; the need is a quarter of the way along</span></span>
@@ -294,7 +310,22 @@
       <p class="mt-1 text-sm">{card.action}.</p>
       <p class="mt-2 text-sm muted">What follows: {card.chain.join(', then ')}.</p>
       <p class="mt-2 text-sm"><span class="label">a lever</span> {card.lever}</p>
-      <p class="mt-2 text-xs muted">A case written from memory, not a result of this run: the model does not feel it. <a class="text-brand hover:underline" href="/world?card={card.id}">Its people and its chain of consequences, played over the years</a>.</p>
+      {#if caseAt(card)}
+        {@const k = caseAt(card)}
+        <div class="mt-3 border-t border-neutral-200 pt-2 dark:border-neutral-800">
+          <div class="label">In this run, in {year}</div>
+          <p class="mt-1 text-sm">It {PIN_WORDS[k.state]}. The model plays it from {k.from} for {k.years} years, {k.loss < 0 ? 'restoring' : 'taking'} {Math.round(Math.abs(k.loss) * 100)}% of the {STOCK_WORDS[k.stock]} of <button class="text-brand hover:underline" onclick={() => { chosen = k.bioregion; card = null }}>{byId[k.bioregion]?.name}</button>{k.lever_at != null ? `, with its lever pulled in ${k.lever_at}` : ''}.</p>
+          <p class="mt-1"><span class="mono text-2xl">{Math.round(k.level * 100)}%</span> <span class="text-xs muted">of that bioregion's {STOCK_WORDS[k.stock]} is intact in {year}</span></p>
+          <svg viewBox="0 0 280 44" class="mt-1 block w-full max-w-sm" role="img" aria-label="The stock over the run">
+            <path d={run.years.map((y, j) => `${j ? 'L' : 'M'}${(280 * (y - FIRST) / (LAST - FIRST)).toFixed(1)},${(42 - 40 * run.cases[card.id].level[j]).toFixed(1)}`).join('')} fill="none" stroke="var(--color-brand)" stroke-width="1.5" />
+            <line x1={280 * (year - FIRST) / (LAST - FIRST)} x2={280 * (year - FIRST) / (LAST - FIRST)} y1="0" y2="44" stroke="var(--color-brand)" stroke-opacity="0.6" />
+          </svg>
+          <p class="text-xs muted">1900 to 2295, intact at the top. {k.stock === 'soil' || k.stock === 'water' ? 'Lost soil and water lower the harvest of the cropland there, so this case reaches the people the bioregion feeds.' : 'In this model only soil and water reach people, through the harvest; this stock changes the health of the land and nothing else.'} The start, the duration and the size are guesses made from memory.</p>
+        </div>
+      {:else if run?.cases}
+        <p class="mt-3 text-sm muted">The model does not play this case. It is driven by warming, which this model lacks, or it lies far from any bioregion.</p>
+      {/if}
+      <p class="mt-2 text-xs muted">The case itself is written from memory and unchecked. <a class="text-brand hover:underline" href="/world?card={card.id}">Its people and its chain of consequences, played over the years</a>.</p>
       <button class="mt-2 text-xs text-brand hover:underline" onclick={() => (card = null)}>← all bioregions</button>
     {:else if region}
       <div class="label">{region.code ? region.code + ' · ' : ''}{region.subrealm ?? region.realm} · {region.biome}</div>
@@ -302,6 +333,12 @@
       <p class="text-sm muted">{big(region.area_km2)} square kilometres, {region.ecoregions} ecoregion{region.ecoregions === 1 ? '' : 's'}{region.ecoregions > 1 ? `, the largest ${region.largest.slice(0, 2).join(' and ')}` : ''}. Counted here in 2020: {big(region.people)} people.</p>
 
       {#if run && at('people', region) != null}
+        {#if run.health}
+          <p class="mt-3"><span class="mono text-2xl">{Math.round(at('health', region) * 100)}%</span> <span class="text-xs muted">health of the land in {year}, in this run</span></p>
+          {#each cards.filter((c) => run.cases?.[c.id]?.bioregion === region.id) as c}
+            <button class="mr-1 mt-1 rounded-[3px] border border-neutral-300 px-1.5 text-xs hover:border-brand hover:text-brand dark:border-neutral-700" onclick={() => (card = c)}><span class="mr-1 inline-block h-2 w-2 rounded-full" style="background:#{PIN[caseAt(c).state].toString(16).padStart(6, '0')}"></span>{c.title}</button>
+          {/each}
+        {/if}
         <div class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2">
           <div><span class="mono block text-2xl">{big(at('people', region))}</span><span class="block text-xs muted">people here in {year}, in this run</span></div>
           <div><span class="mono block text-2xl">{lifeAt(region) == null ? '–' : Math.round(lifeAt(region))}</span><span class="block text-xs muted">years of life{region.life != null ? ` (its states report ${Math.round(region.life)} today)` : ''}</span></div>
@@ -334,7 +371,17 @@
       {#if region.url}<p class="mt-1 text-xs"><a class="text-brand hover:underline" href={region.url} rel="noopener">One Earth's page for this bioregion</a></p>{/if}
       <button class="mt-2 text-xs text-brand hover:underline" onclick={() => (chosen = null)}>← all bioregions</button>
     {:else if data}
-      {#if timed && ranked.length}
+      {#if mode === 'health' && run?.health}
+        <div class="label">The land in worst health in {year}, in this run</div>
+        <p class="mt-1 text-xs muted">Each row is a bioregion and how intact its living systems are, out of 100. A bioregion is only as damaged as the cases the model plays there and the land it farms, so one with no pin is not known to be well.</p>
+        <div class="mt-2 space-y-1">
+          {#each data.regions.map((r) => ({ r, h: at('health', r) })).filter((x) => x.h != null).sort((a, b) => a.h - b.h).slice(0, 12) as row}
+            <button class="grid w-full grid-cols-[1fr_auto] items-baseline gap-2 text-left text-sm hover:text-brand" onclick={() => (chosen = row.r.id)}>
+              <span class="truncate">{row.r.name}</span><span class="mono tabular-nums">{Math.round(row.h * 100)}</span>
+            </button>
+          {/each}
+        </div>
+      {:else if timed && ranked.length}
         <div class="label">How long people live, 2020 and {year}, in this run</div>
         <p class="mt-1 text-xs muted">Each row is a bioregion: the people living there in {year}, then the years an average person lives, in 2020 and in {year}. Shown are the seven large bioregions (over 20 million people in 2020) where that falls most and the three where it falls least.</p>
         <div class="mt-2 grid grid-cols-[1fr_auto_auto] gap-2 text-[11px] muted"><span>bioregion</span><span>people in {year}</span><span class="w-28 text-right">years of life: 2020 → {year}</span></div>
