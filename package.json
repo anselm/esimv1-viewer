@@ -1,6 +1,6 @@
 {
   "name": "esimv1-viewer",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "license": "MIT",
   "description": "Svelte components that draw an esim run folder: maps, charts, the 3D scenes, the timeline, ledgers, the wiring diagram and README figures.",
